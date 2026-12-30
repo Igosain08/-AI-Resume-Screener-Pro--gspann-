@@ -79,10 +79,9 @@ gatherUsageStats = false
 4. Set:
    - **Main file path:** `demo/interface.py`
    - **Python version:** 3.9 or higher
-5. Click "Advanced settings" and add secrets:
+5. Click "Advanced settings" and add these (optional) settings. **No OpenAI key is needed** — each user enters their own key in the app's sidebar:
 
 ```
-OPENAI_API_KEY=sk-your-key-here
 DATA_PATH=data/main-data/synthetic-resumes.csv
 FAISS_PATH=vectorstore
 EMBEDDING_MODEL=sentence-transformers/all-MiniLM-L6-v2
@@ -135,7 +134,7 @@ ENTRYPOINT ["streamlit", "run", "demo/interface.py", "--server.port=8501", "--se
 **Build and run:**
 ```bash
 docker build -t resume-screener .
-docker run -p 8501:8501 -e OPENAI_API_KEY=sk-... resume-screener
+docker run -p 8501:8501 resume-screener
 ```
 
 ---
@@ -197,7 +196,8 @@ preprocessing/                # Data preprocessing
 
 ## 🔒 Security Checklist
 
-- ✅ API key in secrets (not in code)
+- ✅ Bring-your-own-key: users enter their own OpenAI key; it lives only in their session memory
+- ✅ No operator API key stored on the server, so no shared billing exposure
 - ✅ `.env` in `.gitignore`
 - ✅ No hardcoded credentials
 - ⚠️ Consider rate limiting for production
@@ -233,9 +233,9 @@ preprocessing/                # Data preprocessing
 
 ### Issue: API key not working
 **Solution:**
-- Check Streamlit secrets are set correctly
-- Ensure `.env` file is not committed to git
-- Verify API key format in secrets
+- Users must paste their own key (starts with `sk-`) into the sidebar
+- The app shows the exact OpenAI error (invalid key, no credits, no permission)
+- Make sure the user's OpenAI account has billing enabled
 
 ### Issue: Vectorstore not found
 **Solution:**

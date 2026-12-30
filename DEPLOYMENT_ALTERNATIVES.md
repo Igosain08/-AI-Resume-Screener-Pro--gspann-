@@ -30,7 +30,6 @@
 
 3. **Set environment variables:**
    ```
-   OPENAI_API_KEY=sk-...
    DATA_PATH=data/main-data/synthetic-resumes.csv
    FAISS_PATH=vectorstore
    EMBEDDING_MODEL=sentence-transformers/all-MiniLM-L6-v2
@@ -95,7 +94,6 @@
 4. **Deploy:**
    ```bash
    fly launch
-   fly secrets set OPENAI_API_KEY=sk-...
    fly deploy
    ```
 

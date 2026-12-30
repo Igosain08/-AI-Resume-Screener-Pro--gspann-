@@ -69,7 +69,9 @@ except TypeError:
 DATA_PATH = os.getenv("DATA_PATH", "data/main-data/synthetic-resumes.csv")
 FAISS_PATH = os.getenv("FAISS_PATH", "vectorstore")
 EMBEDDING_MODEL = os.getenv("EMBEDDING_MODEL", "sentence-transformers/all-MiniLM-L6-v2")
-OPENAI_API_KEY = os.getenv("OPENAI_API_KEY", "")
+# NOTE: The app never ships with an operator-owned OpenAI key.
+# Each user supplies their own key in the sidebar; it lives only in their
+# Streamlit session (memory) and is never written to disk or logged.
 
 # Custom CSS for modern UI
 st.markdown("""
@@ -186,9 +188,10 @@ This advanced system uses Retrieval-Augmented Generation (RAG) to help you find 
 
 #### 🚀 Quick Start
 
-1. **Upload resumes** or use the default dataset 📄
-2. **Enter a job description** to find matching candidates 💼
-3. **Get AI-powered insights** and candidate recommendations 🤖
+1. **Add your OpenAI API key** in the sidebar 🔑
+2. **Upload resumes** (CSV with `ID` and `Resume` columns) 📄
+3. **Enter a job description** to find matching candidates 💼
+4. **Get AI-powered insights** and candidate recommendations 🤖
 
 #### ✨ Key Features
 
@@ -230,7 +233,8 @@ The system will automatically index your resumes for fast retrieval.
 
 - All processing happens in real-time
 - No data is permanently stored
-- Your API key is only used for LLM calls
+- You bring your own OpenAI API key; it is kept only in your browser session's memory
+- The key is never stored on the server, logged, or shared
 - Uploaded files are processed in memory only
 
 #### 🎓 How It Works
@@ -268,6 +272,51 @@ This system leverages state-of-the-art language models and semantic search to re
 - **Accuracy**: High precision candidate matching
 - **Scalability**: Tested with 10,000+ resumes
 """
+
+# ---------------------------------------------------------------------------
+# API key helpers (bring-your-own-key)
+# ---------------------------------------------------------------------------
+def key_fingerprint(api_key: str) -> str:
+    """Non-reversible fingerprint so we can cache verification without keeping
+    a second copy of the raw key around."""
+    import hashlib
+    return hashlib.sha256(api_key.encode()).hexdigest()
+
+
+def verify_api_key(api_key: str):
+    """Validate the key with a free ``models.list`` call (no tokens billed).
+
+    Returns ``(ok, error_message, available_model_ids)``. Successful results are
+    cached per session by key fingerprint so we don't re-check on every query.
+    """
+    if not api_key or not api_key.startswith("sk-"):
+        return False, "That doesn't look like an OpenAI API key (it should start with `sk-`).", []
+
+    fp = key_fingerprint(api_key)
+    if st.session_state.get("verified_key_fp") == fp:
+        return True, "", st.session_state.get("available_models", [])
+
+    try:
+        from openai import OpenAI, AuthenticationError, PermissionDeniedError, RateLimitError
+    except ImportError:
+        return False, "The `openai` package is not installed on the server.", []
+
+    try:
+        models = OpenAI(api_key=api_key, timeout=15).models.list()
+        model_ids = [m.id for m in models.data]
+    except AuthenticationError:
+        return False, "OpenAI rejected this API key. Please check it and try again.", []
+    except PermissionDeniedError:
+        return False, "This API key doesn't have permission to access OpenAI models.", []
+    except RateLimitError:
+        return False, "Your OpenAI account is rate-limited or out of credits.", []
+    except Exception as e:  # network errors etc. - don't echo the key
+        return False, f"Couldn't reach OpenAI to verify the key ({type(e).__name__}).", []
+
+    st.session_state.verified_key_fp = fp
+    st.session_state.available_models = model_ids
+    return True, "", model_ids
+
 
 # Initialize session state - make everything lazy to avoid blocking startup
 if "chat_history" not in st.session_state:
@@ -326,9 +375,26 @@ st.divider()
 with st.sidebar:
     st.markdown("### ⚙️ Control Panel")
     
-    # API Key is now loaded from environment variable
-    # Always reload from environment to avoid stale cache
-    st.session_state.api_key = OPENAI_API_KEY
+    # Bring-your-own-key: every user enters their own OpenAI API key.
+    st.markdown("#### 🔑 OpenAI API Key")
+    st.text_input(
+        "OpenAI API Key",
+        type="password",
+        key="user_api_key",
+        placeholder="sk-...",
+        label_visibility="collapsed",
+        help="Your key is used only for your own requests and is kept in this "
+             "browser session's memory. It is never stored on the server.",
+    )
+    st.session_state.api_key = st.session_state.get("user_api_key", "").strip()
+    if not st.session_state.api_key:
+        st.caption("Get a key at [platform.openai.com/api-keys](https://platform.openai.com/api-keys)")
+    elif not st.session_state.api_key.startswith("sk-"):
+        st.warning("OpenAI keys start with `sk-`", icon="⚠️")
+    elif st.session_state.get("verified_key_fp") == key_fingerprint(st.session_state.api_key):
+        st.success("API key verified", icon="✅")
+    else:
+        st.info("Key will be verified on your first query", icon="ℹ️")
     
     # Configuration
     st.markdown("#### 🎛️ Configuration")
@@ -448,45 +514,6 @@ with st.sidebar:
         st.markdown("---")
         st.markdown("**Built with ❤️ using RAG Technology**")
 
-# Helper functions
-def check_openai_api_key(api_key: str):
-    if not api_key or api_key.strip() == "" or api_key == "your-api-key-here":
-        return False
-    try:
-        # Try importing OpenAI - it should be available
-        try:
-            from openai import OpenAI
-        except ImportError:
-            # If openai package is not installed, install it
-            import subprocess
-            import sys
-            subprocess.check_call([sys.executable, "-m", "pip", "install", "openai>=1.0.0"])
-            from openai import OpenAI
-        
-        client = OpenAI(api_key=api_key)
-        _ = client.chat.completions.create(
-            model="gpt-4o-mini",
-            messages=[{"role": "user", "content": "Hello!"}],
-            max_tokens=3
-        )
-        return True
-    except Exception as e:
-        # Don't print error details for security, just return False
-        return False
-
-def check_model_name(model_name: str, api_key: str):
-    if not api_key or api_key.strip() == "" or api_key == "your-api-key-here":
-        return False
-    try:
-        from openai import OpenAI
-        client = OpenAI(api_key=api_key)
-        models = client.models.list()
-        model_list = [model.id for model in models.data]
-        return model_name in model_list
-    except:
-        # If we can't check models, assume it's valid (model check is not critical)
-        return True
-
 # Main chat interface
 st.markdown("### 💬 Chat with AI Resume Screener")
 
@@ -502,17 +529,11 @@ for message in st.session_state.chat_history:
         with st.chat_message("assistant"):
             message[0].render(*message[1:])
 
-# API key validation - check environment variable
-if not OPENAI_API_KEY:
-    st.error("❌ OPENAI_API_KEY environment variable is not set. Please set it in your .env file or environment.")
-    st.info("💡 Create a .env file in the root directory with: OPENAI_API_KEY=your-api-key-here")
-    st.stop()
-
-# Set API key in session state from environment (always update to avoid stale cache)
-st.session_state.api_key = OPENAI_API_KEY
-
-# Only validate API key when user actually tries to use it (not on every page load)
-# Move validation to when user submits a query instead
+# Don't block the UI without a key - users can still upload/index resumes
+# (embeddings run locally). The key is only required to query the LLM.
+if not st.session_state.api_key:
+    st.warning("🔑 **Enter your OpenAI API key in the sidebar** to start screening candidates. "
+               "Your key stays in your session and is never stored on our server.")
 
 # Check if data is loaded - but don't block the UI, just show a message
 if st.session_state.df is None or len(st.session_state.df) == 0:
@@ -528,6 +549,10 @@ if st.session_state.rag_pipeline is None:
 user_query = st.chat_input("💬 Enter a job description or ask about candidates...")
 
 if user_query and user_query.strip():
+    if not st.session_state.api_key:
+        st.error("🔑 Please enter your OpenAI API key in the sidebar first.")
+        st.stop()
+
     # Check if data is loaded before processing query
     if st.session_state.df is None or len(st.session_state.df) == 0:
         st.error("❌ No resume data loaded. Please upload a CSV file first.")
@@ -541,14 +566,16 @@ if user_query and user_query.strip():
     from llm_agent import ChatBot
     import chatbot_verbosity as chatbot_verbosity
     
-    # Validate API key only when user submits a query
-    if not check_openai_api_key(st.session_state.api_key):
-        st.error("❌ Invalid API key. Please check your OPENAI_API_KEY in the .env file.")
-        st.info("💡 Make sure your .env file contains a valid OpenAI API key: OPENAI_API_KEY=sk-...")
+    # Validate the user's key (cached after first success)
+    with st.spinner("🔑 Verifying your API key..."):
+        key_ok, key_error, available_models = verify_api_key(st.session_state.api_key)
+    if not key_ok:
+        st.error(f"❌ {key_error}")
         st.stop()
-    
-    if not check_model_name(st.session_state.gpt_selection, st.session_state.api_key):
-        st.error("❌ Invalid model name. Please check available models.")
+
+    if available_models and st.session_state.gpt_selection not in available_models:
+        st.error(f"❌ Model `{st.session_state.gpt_selection}` isn't available for your API key. "
+                 "Try `gpt-4o-mini`.")
         st.stop()
     
     # Initialize retriever and LLM only when needed
