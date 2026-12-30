@@ -24,7 +24,7 @@
 - **Vectorstore:** ~5.2MB (essential)
 - **Main Data:** 1.4MB (synthetic-resumes.csv - essential)
 - **Evaluation Data:** ~140MB (NOT needed for deployment)
-- **Dependencies:** Large (sentence-transformers ~500MB, faiss-cpu ~100MB)
+- **Dependencies:** Moderate (no PyTorch; embeddings are computed by OpenAI with each user's key)
 
 ## ✅ What Streamlit Can Handle
 
@@ -84,7 +84,6 @@ gatherUsageStats = false
 ```
 DATA_PATH=data/main-data/synthetic-resumes.csv
 FAISS_PATH=vectorstore
-EMBEDDING_MODEL=sentence-transformers/all-MiniLM-L6-v2
 ```
 
 6. Click "Deploy"

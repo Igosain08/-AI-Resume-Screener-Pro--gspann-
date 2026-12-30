@@ -34,7 +34,6 @@
    ```
    DATA_PATH=data/main-data/synthetic-resumes.csv
    FAISS_PATH=vectorstore
-   EMBEDDING_MODEL=sentence-transformers/all-MiniLM-L6-v2
    ```
 
 4. **Configure:**
@@ -132,7 +131,6 @@ COPY data/main-data/synthetic-resumes.csv ./data/main-data/
 ENV PORT=8501
 ENV DATA_PATH=data/main-data/synthetic-resumes.csv
 ENV FAISS_PATH=vectorstore
-ENV EMBEDDING_MODEL=sentence-transformers/all-MiniLM-L6-v2
 
 # Expose port
 EXPOSE 8501
