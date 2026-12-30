@@ -34,5 +34,5 @@ HEALTHCHECK --interval=30s --timeout=10s --start-period=40s --retries=3 \
     CMD curl --fail http://localhost:8501/_stcore/health || exit 1
 
 # Run Streamlit
-CMD streamlit run demo/interface.py --server.port=$PORT --server.address=0.0.0.0 --server.headless=true
+CMD streamlit run demo/interface.py --server.port=$PORT --server.address=0.0.0.0 --server.headless=true --server.maxUploadSize=5 --server.maxMessageSize=50
 
