@@ -19,6 +19,8 @@
 - 🐳 Docker support (faster than pip installs)
 - 🔄 Auto-deploys from GitHub
 
+> ⚠️ **Railway bills by usage.** Before deploying, set a hard usage limit (Workspace → Usage). See *Cost Safety* in `DEPLOYMENT.md`.
+
 ### Railway Deployment Steps:
 
 1. **Create account:** [railway.app](https://railway.app)
@@ -76,6 +78,8 @@
 - ⚡⚡ Very fast with Docker
 - ✅ Generous free tier
 - 🐳 Better dependency caching
+
+> ⚠️ **Fly.io bills by usage.** Keep one small machine with auto-stop and set a billing alert. See *Cost Safety* in `DEPLOYMENT.md`.
 
 ### Fly.io Deployment Steps:
 

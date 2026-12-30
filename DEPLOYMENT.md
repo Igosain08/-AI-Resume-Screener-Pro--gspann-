@@ -194,13 +194,39 @@ preprocessing/                # Data preprocessing
 
 ---
 
+## 💸 Cost Safety (read before deploying)
+
+The app is built so that **you never pay for other people's usage**:
+
+- **No server OpenAI key.** Every user brings their own key; all LLM costs go to *their* OpenAI account. Never add `OPENAI_API_KEY` to your host's secrets.
+- **Hard limits in code** (`demo/interface.py`, top of file): 5 MB uploads, 2,000 resumes per upload, 20k chars per resume, 5 uploads and 30 queries per session, a 5 s cooldown between queries, 4k-char queries, and only **one indexing job at a time across all users** (others get "server busy").
+- **One shared embedding model** for all sessions (not one per user), so RAM stays flat.
+- **LLM output capped** at 1,200 tokens per call, 60 s timeout, 1 retry, and a fixed list of models.
+
+What you still have to do on the hosting side:
+
+| Host | Can it bill you unexpectedly? | What to do |
+|---|---|---|
+| **Streamlit Community Cloud** | No, it's free with no card | ✅ Safest choice. |
+| **Render** | Only on a paid plan | `render.yaml` pins `plan: free`. Don't add a card unless you need to. |
+| **Railway** | **Yes, billed by usage** | Set a **hard usage limit** in *Workspace → Usage → Usage limits*, and turn off unused services. |
+| **Fly.io** | **Yes, billed by usage** | Use 1 small machine, `auto_stop_machines = true`, `max_machines_running = 1`, and set a billing alert. |
+| **AWS / GCP / Azure** | **Yes** | Set a **budget alert** and avoid autoscaling for this app. |
+
+Never scale out or autoscale this app: scaling multiplies the bill, and the per-process limits above apply per instance.
+
+---
+
 ## 🔒 Security Checklist
 
 - ✅ Bring-your-own-key: users enter their own OpenAI key; it lives only in their session memory
 - ✅ No operator API key stored on the server, so no shared billing exposure
 - ✅ `.env` in `.gitignore`
 - ✅ No hardcoded credentials
-- ⚠️ Consider rate limiting for production
+- ✅ Upload size, row, query and per-session rate limits; global indexing lock
+- ✅ No stack traces shown to users (details go to server logs)
+- ✅ Prompt-injection guard: resumes are treated as untrusted data
+- ✅ Docker image runs as a non-root user
 - ⚠️ Add authentication for production use
 
 ---

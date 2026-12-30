@@ -69,6 +69,23 @@ except TypeError:
 DATA_PATH = os.getenv("DATA_PATH", "data/main-data/synthetic-resumes.csv")
 FAISS_PATH = os.getenv("FAISS_PATH", "vectorstore")
 EMBEDDING_MODEL = os.getenv("EMBEDDING_MODEL", "sentence-transformers/all-MiniLM-L6-v2")
+# ---------------------------------------------------------------------------
+# Abuse / cost limits. The app is public, so every limit below protects the
+# operator's hosting bill (CPU/RAM) and users' own OpenAI spend.
+# ---------------------------------------------------------------------------
+MAX_UPLOAD_MB = 5               # keep in sync with .streamlit/config.toml
+MAX_RESUMES = 2000              # rows indexed per upload
+MAX_RESUME_CHARS = 20_000       # characters kept per resume
+MAX_QUERY_CHARS = 4_000         # characters per chat query
+MAX_QUERIES_PER_SESSION = 30
+MAX_UPLOADS_PER_SESSION = 5
+QUERY_COOLDOWN_SECONDS = 5
+MAX_CONCURRENT_INDEX_JOBS = 1   # across ALL users; embedding is CPU-heavy
+ALLOWED_MODELS = ["gpt-4o-mini", "gpt-4.1-mini", "gpt-4.1-nano", "gpt-4o", "gpt-3.5-turbo"]
+
+import logging
+logger = logging.getLogger("resume_screener")
+
 # NOTE: The app never ships with an operator-owned OpenAI key.
 # Each user supplies their own key in the sidebar; it lives only in their
 # Streamlit session (memory) and is never written to disk or logged.
@@ -232,7 +249,8 @@ The system will automatically index your resumes for fast retrieval.
 #### 🔒 Privacy & Security
 
 - All processing happens in real-time
-- No data is permanently stored
+- No data is permanently stored on this server
+- Resume text you query is sent to OpenAI using your API key, under OpenAI's data policies
 - You bring your own OpenAI API key; it is kept only in your browser session's memory
 - The key is never stored on the server, logged, or shared
 - Uploaded files are processed in memory only
@@ -270,8 +288,49 @@ This system leverages state-of-the-art language models and semantic search to re
 
 - **Speed**: Processes queries in seconds
 - **Accuracy**: High precision candidate matching
-- **Scalability**: Tested with 10,000+ resumes
 """
+
+# ---------------------------------------------------------------------------
+# Shared (process-wide) resources
+# ---------------------------------------------------------------------------
+@st.cache_resource(show_spinner=False)
+def get_embedding_model():
+    """One embedding model for every session (instead of one copy per user,
+    which would multiply RAM usage and force a bigger, pricier instance)."""
+    from langchain_huggingface import HuggingFaceEmbeddings
+    return HuggingFaceEmbeddings(model_name=EMBEDDING_MODEL, model_kwargs={"device": "cpu"})
+
+
+@st.cache_resource(show_spinner=False)
+def get_index_semaphore():
+    """Global cap on simultaneous indexing jobs across all sessions."""
+    import threading
+    return threading.BoundedSemaphore(MAX_CONCURRENT_INDEX_JOBS)
+
+
+def fail(user_message: str, exc: Exception = None):
+    """Show a short message to the user; keep technical details in server logs."""
+    if exc is not None:
+        logger.error("%s: %s: %s", user_message, type(exc).__name__, exc)
+    st.error(f"❌ {user_message}")
+
+
+def clean_resume_df(df):
+    """Validate and bound an uploaded resume table. Returns (df, notes)."""
+    notes = []
+    df = df[["ID", "Resume"]].dropna(subset=["Resume"]).copy()
+    df["ID"] = df["ID"].astype(str).str.strip().str.slice(0, 100)
+    df["Resume"] = df["Resume"].astype(str)
+    df = df[df["Resume"].str.strip() != ""]
+    if len(df) > MAX_RESUMES:
+        notes.append(f"Only the first {MAX_RESUMES} resumes were indexed.")
+        df = df.head(MAX_RESUMES)
+    too_long = df["Resume"].str.len() > MAX_RESUME_CHARS
+    if too_long.any():
+        notes.append(f"{int(too_long.sum())} resume(s) were truncated to {MAX_RESUME_CHARS:,} characters.")
+        df["Resume"] = df["Resume"].str.slice(0, MAX_RESUME_CHARS)
+    return df.reset_index(drop=True), notes
+
 
 # ---------------------------------------------------------------------------
 # API key helpers (bring-your-own-key)
@@ -330,6 +389,10 @@ if "df" not in st.session_state:
 # Lazy load embedding model - only when needed (not on startup)
 if "embedding_model" not in st.session_state:
     st.session_state.embedding_model = None
+if "upload_count" not in st.session_state:
+    st.session_state.upload_count = 0
+if "last_query_time" not in st.session_state:
+    st.session_state.last_query_time = 0.0
 
 # Don't load vectorstore on startup - completely lazy
 if "rag_pipeline" not in st.session_state:
@@ -406,11 +469,12 @@ with st.sidebar:
         help="RAG Fusion provides better results for complex queries"
     )
     
-    gpt_model = st.text_input(
-        "🤖 GPT Model", 
-        value="gpt-4o-mini",
+    gpt_model = st.selectbox(
+        "🤖 GPT Model",
+        ALLOWED_MODELS,
+        index=0,
         key="gpt_selection",
-        help="Recommended: gpt-4o-mini, gpt-4, or gpt-3.5-turbo"
+        help="Billed to your own OpenAI key. gpt-4o-mini is the cheapest good option."
     )
     
     # File upload
@@ -419,46 +483,59 @@ with st.sidebar:
         "Upload Resumes (CSV)", 
         type=["csv"], 
         key="uploaded_file",
-        help="Upload a CSV file with 'ID' and 'Resume' columns"
+        help=f"CSV with 'ID' and 'Resume' columns. Max {MAX_UPLOAD_MB} MB, {MAX_RESUMES:,} resumes."
     )
     
     if uploaded_file is not None:
         # Check if this is a new file (avoid re-processing the same file)
         file_id = uploaded_file.file_id if hasattr(uploaded_file, 'file_id') else id(uploaded_file)
         if st.session_state.last_uploaded_file_id != file_id:
-            try:
-                import pandas as pd
-                df_load = pd.read_csv(uploaded_file)
-                if "Resume" in df_load.columns and "ID" in df_load.columns:
-                    # Lazy import heavy packages only when needed
-                    from langchain_huggingface import HuggingFaceEmbeddings
-                    from ingest_data import ingest
-                    from retriever import SelfQueryRetriever
-                    
-                    # Lazy load embedding model only when needed
-                    if st.session_state.embedding_model is None:
-                        with st.spinner("🔄 Loading embedding model (first time only)... This may take 1-2 minutes."):
-                            try:
-                                st.session_state.embedding_model = HuggingFaceEmbeddings(
-                                    model_name=EMBEDDING_MODEL, 
-                                    model_kwargs={"device": "cpu"}
-                                )
-                            except Exception as e:
-                                st.error(f"❌ Failed to load embedding model: {str(e)}")
-                                st.stop()
-                    with st.spinner("🔄 Indexing resumes... This may take a moment."):
-                        st.session_state.df = df_load
-                        st.session_state.data_loaded = True
-                        vectordb = ingest(st.session_state.df, "Resume", st.session_state.embedding_model)
-                        st.session_state.rag_pipeline = SelfQueryRetriever(vectordb, st.session_state.df)
-                    st.session_state.last_uploaded_file_id = file_id
-                    st.success(f"✅ Successfully loaded and indexed {len(df_load)} resumes!")
-                else:
-                    st.error("❌ CSV must contain 'ID' and 'Resume' columns")
-            except Exception as e:
-                st.error(f"❌ Error loading file: {str(e)}")
-                import traceback
-                st.error(traceback.format_exc())
+            # Mark as handled up front so a rejected file isn't re-processed on every rerun
+            st.session_state.last_uploaded_file_id = file_id
+            if getattr(uploaded_file, "size", 0) > MAX_UPLOAD_MB * 1024 * 1024:
+                fail(f"File is larger than {MAX_UPLOAD_MB} MB.")
+            elif st.session_state.upload_count >= MAX_UPLOADS_PER_SESSION:
+                fail(f"Upload limit reached ({MAX_UPLOADS_PER_SESSION} per session). Refresh the page to start over.")
+            else:
+                st.session_state.upload_count += 1
+                try:
+                    import pandas as pd
+                    df_load = pd.read_csv(uploaded_file, nrows=MAX_RESUMES + 1, on_bad_lines="skip")
+                except Exception as e:
+                    df_load = None
+                    fail("Couldn't read that file. Please upload a valid CSV.", e)
+
+                if df_load is not None and not {"ID", "Resume"}.issubset(df_load.columns):
+                    fail("CSV must contain 'ID' and 'Resume' columns.")
+                elif df_load is not None:
+                    df_load, notes = clean_resume_df(df_load)
+                    sem = get_index_semaphore()
+                    if len(df_load) == 0:
+                        fail("No non-empty resumes found in the file.")
+                    elif not sem.acquire(blocking=False):
+                        # Let the user retry the same file once the server is free
+                        st.session_state.last_uploaded_file_id = None
+                        st.session_state.upload_count -= 1
+                        st.warning("⏳ The server is busy indexing another upload. Please try again in a minute.")
+                    else:
+                        try:
+                            from ingest_data import ingest
+                            from retriever import SelfQueryRetriever
+
+                            with st.spinner("🔄 Loading embedding model (first time only)..."):
+                                st.session_state.embedding_model = get_embedding_model()
+                            with st.spinner("🔄 Indexing resumes... This may take a moment."):
+                                vectordb = ingest(df_load, "Resume", st.session_state.embedding_model)
+                                st.session_state.rag_pipeline = SelfQueryRetriever(vectordb, df_load)
+                                st.session_state.df = df_load
+                                st.session_state.data_loaded = True
+                            st.success(f"✅ Indexed {len(df_load)} resumes!")
+                            for note in notes:
+                                st.info(note)
+                        except Exception as e:
+                            fail("Indexing failed. Please check the file and try again.", e)
+                        finally:
+                            sem.release()
     
     # Actions
     st.markdown("#### 🛠️ Actions")
@@ -546,9 +623,22 @@ if st.session_state.rag_pipeline is None:
     pass  # Will be checked when user submits a query
 
 # Chat input
-user_query = st.chat_input("💬 Enter a job description or ask about candidates...")
+user_query = st.chat_input("💬 Enter a job description or ask about candidates...", max_chars=MAX_QUERY_CHARS)
 
 if user_query and user_query.strip():
+    # Per-session rate limits (protect server CPU and the user's own OpenAI spend)
+    if len(user_query) > MAX_QUERY_CHARS:
+        fail(f"Query is too long (max {MAX_QUERY_CHARS:,} characters).")
+        st.stop()
+    if st.session_state.query_stats["total_queries"] >= MAX_QUERIES_PER_SESSION:
+        fail(f"Query limit reached ({MAX_QUERIES_PER_SESSION} per session). Refresh the page to start a new session.")
+        st.stop()
+    wait = QUERY_COOLDOWN_SECONDS - (time.time() - st.session_state.last_query_time)
+    if wait > 0:
+        st.warning(f"⏳ Please wait {wait:.0f}s before the next query.")
+        st.stop()
+    st.session_state.last_query_time = time.time()
+
     if not st.session_state.api_key:
         st.error("🔑 Please enter your OpenAI API key in the sidebar first.")
         st.stop()
@@ -604,9 +694,7 @@ if user_query and user_query.strip():
                     query_type = retriever.meta_data["query_type"]
                     st.session_state.resume_list = document_list
                 except Exception as e:
-                    st.error(f"❌ Error retrieving documents: {str(e)}")
-                    import traceback
-                    st.error(f"Details: {traceback.format_exc()}")
+                    fail("Couldn't retrieve candidates. Check your API key/credits and try again.", e)
                     st.stop()
             
             with st.spinner("🤖 Generating response..."):
@@ -617,16 +705,18 @@ if user_query and user_query.strip():
                     query_type
                 )
         except Exception as e:
-            st.error(f"❌ Error: {str(e)}")
-            import traceback
-            st.error(f"Full error: {traceback.format_exc()}")
+            fail("Something went wrong while generating the answer. Please try again.", e)
             st.stop()
         
         end_time = time.time()
         response_time = end_time - start_time
         
         # Display response
-        response = st.write_stream(stream_message)
+        try:
+            response = st.write_stream(stream_message)
+        except Exception as e:
+            fail("The AI response was interrupted. Please try again.", e)
+            st.stop()
         
         # Display retriever details
         chatbot_verbosity.render(
