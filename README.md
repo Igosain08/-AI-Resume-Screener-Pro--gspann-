@@ -49,7 +49,6 @@ AI Resume Screener Pro is an advanced resume screening system that leverages **R
    ```env
    DATA_PATH=data/main-data/synthetic-resumes.csv
    FAISS_PATH=vectorstore
-   EMBEDDING_MODEL=sentence-transformers/all-MiniLM-L6-v2
    ```
 
 4. **Run the application**
@@ -125,7 +124,7 @@ Your resume CSV file must contain exactly two columns:
 - **Frontend**: Streamlit with custom CSS
 - **RAG Framework**: LangChain
 - **Vector Database**: FAISS
-- **Embeddings**: Sentence Transformers (HuggingFace)
+- **Embeddings**: OpenAI `text-embedding-3-small` (billed to the user's key, ~$0.01 per 1,000 resumes)
 - **LLM**: OpenAI GPT models
 - **Data Processing**: Pandas, NumPy
 
@@ -172,7 +171,6 @@ Download search results in JSON format including:
 ```env
 DATA_PATH=path/to/resumes.csv
 FAISS_PATH=path/to/vectorstore
-EMBEDDING_MODEL=sentence-transformers/all-MiniLM-L6-v2
 ```
 
 ### Customization

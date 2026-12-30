@@ -1,4 +1,4 @@
-FROM python:3.9-slim
+FROM python:3.11-slim
 
 WORKDIR /app
 
@@ -25,7 +25,6 @@ USER appuser
 ENV PORT=8501
 ENV DATA_PATH=data/main-data/synthetic-resumes.csv
 ENV FAISS_PATH=vectorstore
-ENV EMBEDDING_MODEL=sentence-transformers/all-MiniLM-L6-v2
 
 # Expose port
 EXPOSE 8501

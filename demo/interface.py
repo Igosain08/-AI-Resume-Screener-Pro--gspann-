@@ -43,7 +43,6 @@ except ImportError:
 # These will be imported inside functions that need them
 # from langchain_community.vectorstores import FAISS
 # from langchain_community.vectorstores.faiss import DistanceStrategy
-# from langchain_community.embeddings import HuggingFaceEmbeddings
 
 # from llm_agent import ChatBot
 # from ingest_data import ingest
@@ -68,7 +67,14 @@ except TypeError:
 
 DATA_PATH = os.getenv("DATA_PATH", "data/main-data/synthetic-resumes.csv")
 FAISS_PATH = os.getenv("FAISS_PATH", "vectorstore")
-EMBEDDING_MODEL = os.getenv("EMBEDDING_MODEL", "sentence-transformers/all-MiniLM-L6-v2")
+# Embeddings are computed by OpenAI with the *user's* key. Running a local model
+# (sentence-transformers/PyTorch) needs >512 MB RAM and minutes of CPU per upload,
+# which crashes small instances such as Render's free plan. text-embedding-3-small
+# costs the user roughly $0.01 per 1,000 resumes. Deliberately not read from the
+# old EMBEDDING_MODEL env var, which may still hold a sentence-transformers name.
+EMBEDDING_MODEL = "text-embedding-3-small"
+EMBEDDING_BATCH = 100           # chunks per API request (stays far below request token limits)
+EMBEDDING_DIMENSIONS = 512      # 1/3 of the default 1536: ~3x less RAM per upload, little loss in retrieval quality
 # ---------------------------------------------------------------------------
 # Abuse / cost limits. The app is public, so every limit below protects the
 # operator's hosting bill (CPU/RAM) and users' own OpenAI spend.
@@ -80,7 +86,7 @@ MAX_QUERY_CHARS = 4_000         # characters per chat query
 MAX_QUERIES_PER_SESSION = 30
 MAX_UPLOADS_PER_SESSION = 5
 QUERY_COOLDOWN_SECONDS = 5
-MAX_CONCURRENT_INDEX_JOBS = 1   # across ALL users; embedding is CPU-heavy
+MAX_CONCURRENT_INDEX_JOBS = 2   # across ALL users; bounds RAM used by in-flight uploads
 ALLOWED_MODELS = ["gpt-4o-mini", "gpt-4.1-mini", "gpt-4.1-nano", "gpt-4o", "gpt-3.5-turbo"]
 
 import logging
@@ -258,7 +264,7 @@ The system will automatically index your resumes for fast retrieval.
 #### 🎓 How It Works
 
 1. **Query Processing**: Your job description is analyzed
-2. **Semantic Search**: Resumes are matched using embeddings
+2. **Semantic Search**: Resumes are matched using OpenAI embeddings (billed to your key, about $0.01 per 1,000 resumes)
 3. **RAG Fusion** (if enabled): Multiple query perspectives improve results
 4. **LLM Analysis**: AI provides detailed candidate insights
 5. **Ranking**: Candidates are ranked by relevance
@@ -293,12 +299,21 @@ This system leverages state-of-the-art language models and semantic search to re
 # ---------------------------------------------------------------------------
 # Shared (process-wide) resources
 # ---------------------------------------------------------------------------
-@st.cache_resource(show_spinner=False)
-def get_embedding_model():
-    """One embedding model for every session (instead of one copy per user,
-    which would multiply RAM usage and force a bigger, pricier instance)."""
-    from langchain_huggingface import HuggingFaceEmbeddings
-    return HuggingFaceEmbeddings(model_name=EMBEDDING_MODEL, model_kwargs={"device": "cpu"})
+def make_embeddings(api_key: str):
+    """Per-user OpenAI embeddings client. Never cached across sessions, because it
+    carries that user's key. No model is loaded on the server, so RAM stays small."""
+    from langchain_openai import OpenAIEmbeddings
+    return OpenAIEmbeddings(
+        model=EMBEDDING_MODEL,
+        dimensions=EMBEDDING_DIMENSIONS,
+        api_key=api_key,
+        chunk_size=EMBEDDING_BATCH,
+        # Chunks are <=1,024 characters, far below the model's 8k-token limit, so the
+        # tiktoken length check (and its tokenizer download) isn't needed.
+        check_embedding_ctx_length=False,
+        max_retries=2,
+        timeout=60,
+    )
 
 
 @st.cache_resource(show_spinner=False)
@@ -492,7 +507,16 @@ with st.sidebar:
         if st.session_state.last_uploaded_file_id != file_id:
             # Mark as handled up front so a rejected file isn't re-processed on every rerun
             st.session_state.last_uploaded_file_id = file_id
-            if getattr(uploaded_file, "size", 0) > MAX_UPLOAD_MB * 1024 * 1024:
+            key_ok, key_error = False, ""
+            if st.session_state.api_key:
+                with st.spinner("🔑 Verifying your API key..."):
+                    key_ok, key_error, _ = verify_api_key(st.session_state.api_key)
+            if not key_ok:
+                # Not marked as handled: the file is indexed automatically once a valid key is entered
+                st.session_state.last_uploaded_file_id = None
+                st.warning(f"🔑 {key_error or 'Enter your OpenAI API key above first.'} "
+                           "Indexing uses your key for embeddings; the file will index automatically once the key works.")
+            elif getattr(uploaded_file, "size", 0) > MAX_UPLOAD_MB * 1024 * 1024:
                 fail(f"File is larger than {MAX_UPLOAD_MB} MB.")
             elif st.session_state.upload_count >= MAX_UPLOADS_PER_SESSION:
                 fail(f"Upload limit reached ({MAX_UPLOADS_PER_SESSION} per session). Refresh the page to start over.")
@@ -522,8 +546,7 @@ with st.sidebar:
                             from ingest_data import ingest
                             from retriever import SelfQueryRetriever
 
-                            with st.spinner("🔄 Loading embedding model (first time only)..."):
-                                st.session_state.embedding_model = get_embedding_model()
+                            st.session_state.embedding_model = make_embeddings(st.session_state.api_key)
                             with st.spinner("🔄 Indexing resumes... This may take a moment."):
                                 vectordb = ingest(df_load, "Resume", st.session_state.embedding_model)
                                 st.session_state.rag_pipeline = SelfQueryRetriever(vectordb, df_load)
@@ -533,7 +556,7 @@ with st.sidebar:
                             for note in notes:
                                 st.info(note)
                         except Exception as e:
-                            fail("Indexing failed. Please check the file and try again.", e)
+                            fail("Indexing failed. Check that your OpenAI key has credits, then try again.", e)
                         finally:
                             sem.release()
     
@@ -606,8 +629,7 @@ for message in st.session_state.chat_history:
         with st.chat_message("assistant"):
             message[0].render(*message[1:])
 
-# Don't block the UI without a key - users can still upload/index resumes
-# (embeddings run locally). The key is only required to query the LLM.
+# Don't hard-stop the page without a key; uploads and queries each check for it.
 if not st.session_state.api_key:
     st.warning("🔑 **Enter your OpenAI API key in the sidebar** to start screening candidates. "
                "Your key stays in your session and is never stored on our server.")
