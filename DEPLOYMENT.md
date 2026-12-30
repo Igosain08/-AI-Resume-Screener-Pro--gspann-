@@ -79,10 +79,9 @@ gatherUsageStats = false
 4. Set:
    - **Main file path:** `demo/interface.py`
    - **Python version:** 3.9 or higher
-5. Click "Advanced settings" and add secrets:
+5. Click "Advanced settings" and add these (optional) settings. **No OpenAI key is needed** — each user enters their own key in the app's sidebar:
 
 ```
-OPENAI_API_KEY=sk-your-key-here
 DATA_PATH=data/main-data/synthetic-resumes.csv
 FAISS_PATH=vectorstore
 EMBEDDING_MODEL=sentence-transformers/all-MiniLM-L6-v2
@@ -135,7 +134,7 @@ ENTRYPOINT ["streamlit", "run", "demo/interface.py", "--server.port=8501", "--se
 **Build and run:**
 ```bash
 docker build -t resume-screener .
-docker run -p 8501:8501 -e OPENAI_API_KEY=sk-... resume-screener
+docker run -p 8501:8501 resume-screener
 ```
 
 ---
@@ -195,12 +194,39 @@ preprocessing/                # Data preprocessing
 
 ---
 
+## 💸 Cost Safety (read before deploying)
+
+The app is built so that **you never pay for other people's usage**:
+
+- **No server OpenAI key.** Every user brings their own key; all LLM costs go to *their* OpenAI account. Never add `OPENAI_API_KEY` to your host's secrets.
+- **Hard limits in code** (`demo/interface.py`, top of file): 5 MB uploads, 2,000 resumes per upload, 20k chars per resume, 5 uploads and 30 queries per session, a 5 s cooldown between queries, 4k-char queries, and only **one indexing job at a time across all users** (others get "server busy").
+- **One shared embedding model** for all sessions (not one per user), so RAM stays flat.
+- **LLM output capped** at 1,200 tokens per call, 60 s timeout, 1 retry, and a fixed list of models.
+
+What you still have to do on the hosting side:
+
+| Host | Can it bill you unexpectedly? | What to do |
+|---|---|---|
+| **Streamlit Community Cloud** | No, it's free with no card | ✅ Safest choice. |
+| **Render** | Only on a paid plan | `render.yaml` pins `plan: free`. Don't add a card unless you need to. |
+| **Railway** | **Yes, billed by usage** | Set a **hard usage limit** in *Workspace → Usage → Usage limits*, and turn off unused services. |
+| **Fly.io** | **Yes, billed by usage** | Use 1 small machine, `auto_stop_machines = true`, `max_machines_running = 1`, and set a billing alert. |
+| **AWS / GCP / Azure** | **Yes** | Set a **budget alert** and avoid autoscaling for this app. |
+
+Never scale out or autoscale this app: scaling multiplies the bill, and the per-process limits above apply per instance.
+
+---
+
 ## 🔒 Security Checklist
 
-- ✅ API key in secrets (not in code)
+- ✅ Bring-your-own-key: users enter their own OpenAI key; it lives only in their session memory
+- ✅ No operator API key stored on the server, so no shared billing exposure
 - ✅ `.env` in `.gitignore`
 - ✅ No hardcoded credentials
-- ⚠️ Consider rate limiting for production
+- ✅ Upload size, row, query and per-session rate limits; global indexing lock
+- ✅ No stack traces shown to users (details go to server logs)
+- ✅ Prompt-injection guard: resumes are treated as untrusted data
+- ✅ Docker image runs as a non-root user
 - ⚠️ Add authentication for production use
 
 ---
@@ -233,9 +259,9 @@ preprocessing/                # Data preprocessing
 
 ### Issue: API key not working
 **Solution:**
-- Check Streamlit secrets are set correctly
-- Ensure `.env` file is not committed to git
-- Verify API key format in secrets
+- Users must paste their own key (starts with `sk-`) into the sidebar
+- The app shows the exact OpenAI error (invalid key, no credits, no permission)
+- Make sure the user's OpenAI account has billing enabled
 
 ### Issue: Vectorstore not found
 **Solution:**

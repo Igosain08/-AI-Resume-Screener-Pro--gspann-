@@ -26,8 +26,7 @@ FILES TO EXCLUDE (via .gitignore):
 □ preprocessing/
 □ *.ipynb (unless needed)
 
-STREAMLIT CLOUD SECRETS:
-OPENAI_API_KEY=sk-...
+STREAMLIT CLOUD SECRETS (optional - no OpenAI key needed, users bring their own):
 DATA_PATH=data/main-data/synthetic-resumes.csv
 FAISS_PATH=vectorstore
 EMBEDDING_MODEL=sentence-transformers/all-MiniLM-L6-v2

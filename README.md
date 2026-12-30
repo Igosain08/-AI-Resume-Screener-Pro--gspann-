@@ -27,7 +27,7 @@ AI Resume Screener Pro is an advanced resume screening system that leverages **R
 ### Prerequisites
 
 - Python 3.9 or higher
-- OpenAI API key ([Get one here](https://platform.openai.com/api-keys))
+- Your own OpenAI API key ([Get one here](https://platform.openai.com/api-keys)) — the app uses a **bring-your-own-key** model and never ships with a built-in key
 - 4GB+ RAM recommended
 
 ### Installation
@@ -65,8 +65,8 @@ AI Resume Screener Pro is an advanced resume screening system that leverages **R
 
 ### Basic Workflow
 
-1. **Add API Key**: Enter your OpenAI API key in the sidebar
-2. **Upload Resumes** (optional): Upload a CSV file with `ID` and `Resume` columns, or use the default dataset
+1. **Add API Key**: Enter your OpenAI API key in the sidebar (kept only in your session's memory, never stored on the server)
+2. **Upload Resumes**: Upload a CSV file with `ID` and `Resume` columns
 3. **Enter Job Description**: Type a detailed job description in the chat
 4. **Review Results**: Get AI-powered candidate recommendations with detailed analysis
 5. **Export Results**: Download candidate lists for further analysis

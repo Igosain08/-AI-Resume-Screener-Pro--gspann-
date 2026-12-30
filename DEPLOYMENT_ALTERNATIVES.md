@@ -19,6 +19,8 @@
 - 🐳 Docker support (faster than pip installs)
 - 🔄 Auto-deploys from GitHub
 
+> ⚠️ **Railway bills by usage.** Before deploying, set a hard usage limit (Workspace → Usage). See *Cost Safety* in `DEPLOYMENT.md`.
+
 ### Railway Deployment Steps:
 
 1. **Create account:** [railway.app](https://railway.app)
@@ -30,7 +32,6 @@
 
 3. **Set environment variables:**
    ```
-   OPENAI_API_KEY=sk-...
    DATA_PATH=data/main-data/synthetic-resumes.csv
    FAISS_PATH=vectorstore
    EMBEDDING_MODEL=sentence-transformers/all-MiniLM-L6-v2
@@ -78,6 +79,8 @@
 - ✅ Generous free tier
 - 🐳 Better dependency caching
 
+> ⚠️ **Fly.io bills by usage.** Keep one small machine with auto-stop and set a billing alert. See *Cost Safety* in `DEPLOYMENT.md`.
+
 ### Fly.io Deployment Steps:
 
 1. **Install Fly CLI:**
@@ -95,7 +98,6 @@
 4. **Deploy:**
    ```bash
    fly launch
-   fly secrets set OPENAI_API_KEY=sk-...
    fly deploy
    ```
 

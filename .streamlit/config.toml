@@ -1,6 +1,7 @@
 [server]
-maxUploadSize = 200
-maxMessageSize = 200
+# Keep small: uploads are embedded on the server's CPU (cost/DoS protection)
+maxUploadSize = 5
+maxMessageSize = 50
 enableXsrfProtection = true
 
 [browser]

@@ -17,6 +17,10 @@ COPY demo/ ./demo/
 COPY vectorstore/ ./vectorstore/
 COPY data/main-data/synthetic-resumes.csv ./data/main-data/
 
+# Run as an unprivileged user
+RUN useradd --create-home --uid 1000 appuser && chown -R appuser /app
+USER appuser
+
 # Set default environment variables (can be overridden)
 ENV PORT=8501
 ENV DATA_PATH=data/main-data/synthetic-resumes.csv
